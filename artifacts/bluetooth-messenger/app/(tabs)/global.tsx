@@ -97,7 +97,13 @@ export default function GlobalChatScreen() {
     sendGlobalMessage,
     sendGlobalTyping,
     isConnected,
+    resetGlobalUnread,
   } = useMessenger();
+
+  useEffect(() => {
+    resetGlobalUnread();
+    return () => {};
+  }, []);
 
   const [text, setText] = useState("");
   const flatRef = useRef<FlatList>(null);

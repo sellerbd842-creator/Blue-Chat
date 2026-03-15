@@ -55,6 +55,8 @@ interface MessengerContextType {
   typingUsers: Set<string>;
   globalMessages: GlobalMessage[];
   globalTypingUsers: Map<string, string>; // id -> name
+  globalUnreadCount: number;
+  resetGlobalUnread: () => void;
   sendMessage: (toId: string, text: string) => void;
   sendTyping: (toId: string) => void;
   sendGlobalMessage: (text: string) => void;
@@ -85,6 +87,8 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
   const [typingUsers, setTypingUsers] = useState<Set<string>>(new Set());
   const [globalMessages, setGlobalMessages] = useState<GlobalMessage[]>([]);
   const [globalTypingUsers, setGlobalTypingUsers] = useState<Map<string, string>>(new Map());
+  const [globalUnreadCount, setGlobalUnreadCount] = useState(0);
+  const globalTabActiveRef = useRef(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -116,7 +120,13 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
       setIsConnected(true);
       setIsScanning(false);
       const { myId: id, myName: name, myAvatar: avatar } = userRef.current;
-      ws.send(JSON.stringify({ type: "join", userId: id, name, avatar }));
+      ws.send(JSON.stringify({
+        type: "join",
+        userId: id,
+        name,
+        avatar,
+        username: user?.username || name.toLowerCase().replace(/\s+/g, "_"),
+      }));
 
       pingIntervalRef.current = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
@@ -162,6 +172,9 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
               if (prev.some((m) => m.id === gMsg.id)) return prev;
               return [...prev, gMsg];
             });
+            if (!globalTabActiveRef.current && gMsg.fromId !== "system") {
+              setGlobalUnreadCount((n) => n + 1);
+            }
             break;
           }
 
@@ -247,6 +260,15 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     wsRef.current.send(JSON.stringify({ type: "typing", toId }));
   }, []);
 
+  const resetGlobalUnread = useCallback(() => {
+    globalTabActiveRef.current = true;
+    setGlobalUnreadCount(0);
+  }, []);
+
+  const setGlobalTabInactive = useCallback(() => {
+    globalTabActiveRef.current = false;
+  }, []);
+
   const sendGlobalMessage = useCallback((text: string) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     wsRef.current.send(JSON.stringify({ type: "global_message", text }));
@@ -291,6 +313,8 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
         typingUsers,
         globalMessages,
         globalTypingUsers,
+        globalUnreadCount,
+        resetGlobalUnread,
         sendMessage,
         sendTyping,
         sendGlobalMessage,

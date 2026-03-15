@@ -31,7 +31,6 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
-// Simple deterministic id from username
 function usernameToId(username: string): string {
   let hash = 0;
   for (let i = 0; i < username.length; i++) {
@@ -42,7 +41,6 @@ function usernameToId(username: string): string {
   return Math.abs(hash).toString(36) + username.slice(0, 4).toLowerCase();
 }
 
-// Very simple hash for passwords (AsyncStorage only — no real server)
 function hashPassword(password: string): string {
   let hash = 5381;
   for (let i = 0; i < password.length; i++) {
@@ -64,7 +62,7 @@ interface StoredUser {
   createdAt: number;
 }
 
-async function getUsers(): Promise<Record<string, StoredUser>> {
+async function getStoredUsers(): Promise<Record<string, StoredUser>> {
   try {
     const raw = await AsyncStorage.getItem(USERS_KEY);
     return raw ? JSON.parse(raw) : {};
@@ -73,8 +71,27 @@ async function getUsers(): Promise<Record<string, StoredUser>> {
   }
 }
 
-async function saveUsers(users: Record<string, StoredUser>): Promise<void> {
+async function saveStoredUsers(users: Record<string, StoredUser>): Promise<void> {
   await AsyncStorage.setItem(USERS_KEY, JSON.stringify(users));
+}
+
+async function registerWithServer(u: AuthUser): Promise<void> {
+  try {
+    const domain = process.env.EXPO_PUBLIC_DOMAIN || "";
+    const protocol = domain.startsWith("localhost") ? "http" : "https";
+    await fetch(`${protocol}://${domain}/api/users/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        id: u.id,
+        username: u.username,
+        name: u.displayName,
+        avatar: u.avatar,
+      }),
+    });
+  } catch {
+    // network errors are non-fatal
+  }
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -88,6 +105,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (session) {
           const parsed: AuthUser = JSON.parse(session);
           setUser(parsed);
+          registerWithServer(parsed);
         }
       } catch {
         // no session
@@ -102,12 +120,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const key = username.toLowerCase().trim();
       if (!key || !password) return { error: "Please fill in all fields." };
 
-      const users = await getUsers();
+      const users = await getStoredUsers();
       const stored = users[key];
       if (!stored) return { error: "No account found with that username." };
 
-      const hash = hashPassword(password);
-      if (stored.passwordHash !== hash) return { error: "Incorrect password." };
+      if (stored.passwordHash !== hashPassword(password))
+        return { error: "Incorrect password." };
 
       const authUser: AuthUser = {
         id: stored.id,
@@ -118,6 +136,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
       await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(authUser));
       setUser(authUser);
+      registerWithServer(authUser);
       return {};
     },
     []
@@ -138,7 +157,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (!/^[a-zA-Z0-9_]+$/.test(key))
         return { error: "Username can only contain letters, numbers, and underscores." };
 
-      const users = await getUsers();
+      const users = await getStoredUsers();
       if (users[key]) return { error: "That username is already taken." };
 
       const newUser: StoredUser = {
@@ -150,7 +169,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         createdAt: Date.now(),
       };
       users[key] = newUser;
-      await saveUsers(users);
+      await saveStoredUsers(users);
 
       const authUser: AuthUser = {
         id: newUser.id,
@@ -161,6 +180,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       };
       await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(authUser));
       setUser(authUser);
+      registerWithServer(authUser);
       return {};
     },
     []
@@ -171,22 +191,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
   }, []);
 
-  const updateDisplayName = useCallback(async (name: string) => {
-    if (!user) return;
-    const updated = { ...user, displayName: name };
-    await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(updated));
-
-    // Also update in users store
-    const users = await getUsers();
-    if (users[user.username]) {
-      users[user.username].displayName = name;
-      await saveUsers(users);
-    }
-    setUser(updated);
-  }, [user]);
+  const updateDisplayName = useCallback(
+    async (name: string) => {
+      if (!user) return;
+      const updated = { ...user, displayName: name };
+      await AsyncStorage.setItem(SESSION_KEY, JSON.stringify(updated));
+      const users = await getStoredUsers();
+      if (users[user.username]) {
+        users[user.username].displayName = name;
+        await saveStoredUsers(users);
+      }
+      setUser(updated);
+      registerWithServer(updated);
+    },
+    [user]
+  );
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, login, signup, logout, updateDisplayName }}>
+    <AuthContext.Provider
+      value={{ user, isLoading, login, signup, logout, updateDisplayName }}
+    >
       {children}
     </AuthContext.Provider>
   );

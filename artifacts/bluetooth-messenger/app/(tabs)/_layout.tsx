@@ -5,8 +5,39 @@ import { Icon, Label, NativeTabs } from "expo-router/unstable-native-tabs";
 import { SymbolView } from "expo-symbols";
 import { Ionicons } from "@expo/vector-icons";
 import React from "react";
-import { Platform, StyleSheet, View } from "react-native";
+import { Platform, StyleSheet, View, Text } from "react-native";
 import Colors from "@/constants/colors";
+import { useMessenger } from "@/context/MessengerContext";
+
+function Badge({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <View style={badgeStyles.badge}>
+      <Text style={badgeStyles.text}>{count > 99 ? "99+" : count}</Text>
+    </View>
+  );
+}
+
+const badgeStyles = StyleSheet.create({
+  badge: {
+    position: "absolute",
+    top: -4,
+    right: -8,
+    backgroundColor: Colors.danger,
+    borderRadius: 8,
+    minWidth: 16,
+    height: 16,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 3,
+    zIndex: 10,
+  },
+  text: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#fff",
+  },
+});
 
 function NativeTabLayout() {
   return (
@@ -34,6 +65,7 @@ function NativeTabLayout() {
 function ClassicTabLayout() {
   const isIOS = Platform.OS === "ios";
   const isWeb = Platform.OS === "web";
+  const { globalUnreadCount } = useMessenger();
 
   return (
     <Tabs
@@ -79,12 +111,17 @@ function ClassicTabLayout() {
         name="global"
         options={{
           title: "Global",
-          tabBarIcon: ({ color }) =>
-            isIOS ? (
-              <SymbolView name="globe.americas.fill" tintColor={color} size={22} />
-            ) : (
-              <Ionicons name="globe-outline" size={22} color={color} />
-            ),
+          tabBarIcon: ({ color }) => (
+            <View>
+              {isIOS ? (
+                <SymbolView name="globe.americas.fill" tintColor={color} size={22} />
+              ) : (
+                <Ionicons name="globe-outline" size={22} color={color} />
+              )}
+              <Badge count={globalUnreadCount} />
+            </View>
+          ),
+          tabBarBadge: globalUnreadCount > 0 ? globalUnreadCount : undefined,
         }}
       />
       <Tabs.Screen

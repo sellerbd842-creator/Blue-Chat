@@ -13,6 +13,15 @@ export interface ConnectedUser {
   signalStrength: number;
 }
 
+export interface RegisteredUser {
+  id: string;
+  username: string;
+  name: string;
+  avatar: string;
+  lastSeen: number;
+  online: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   fromId: string;
@@ -32,6 +41,7 @@ export interface GlobalMessage {
 }
 
 const connectedUsers = new Map<string, ConnectedUser>();
+const registeredUsers = new Map<string, RegisteredUser>(); // persists across reconnects, keyed by id
 const messageHistory = new Map<string, ChatMessage[]>();
 const globalMessages: GlobalMessage[] = [];
 const MAX_GLOBAL_HISTORY = 100;
@@ -94,7 +104,17 @@ export function setupWebSocketServer(server: http.Server) {
             };
             connectedUsers.set(msg.userId, user);
 
-            // Send current user list to new user
+            // Register/update in registry
+            registeredUsers.set(msg.userId, {
+              id: msg.userId,
+              username: msg.username || msg.name.toLowerCase().replace(/\s+/g, "_"),
+              name: msg.name,
+              avatar: msg.avatar || "👤",
+              lastSeen: Date.now(),
+              online: true,
+            });
+
+            // Send current user list + global history to new user
             const users = Array.from(connectedUsers.values())
               .filter((u) => u.id !== msg.userId)
               .map((u) => ({
@@ -106,8 +126,6 @@ export function setupWebSocketServer(server: http.Server) {
               }));
 
             ws.send(JSON.stringify({ type: "users_update", users }));
-
-            // Send global chat history to new user
             ws.send(
               JSON.stringify({
                 type: "global_history",
@@ -115,18 +133,17 @@ export function setupWebSocketServer(server: http.Server) {
               })
             );
 
-            // Notify everyone someone joined
-            broadcastGlobalMessage(
-              {
-                id: `sys-${Date.now()}`,
-                fromId: "system",
-                fromName: "System",
-                fromAvatar: "🌐",
-                text: `${msg.name} joined the chat`,
-                timestamp: Date.now(),
-              },
-              msg.userId
-            );
+            // Notify channel someone joined
+            const joinMsg: GlobalMessage = {
+              id: `sys-${Date.now()}-join`,
+              fromId: "system",
+              fromName: "System",
+              fromAvatar: "🌐",
+              text: `${msg.name} joined the chat`,
+              timestamp: Date.now(),
+            };
+            globalMessages.push(joinMsg);
+            broadcastGlobalMessage(joinMsg, msg.userId);
 
             broadcastUserList();
             break;
@@ -149,14 +166,9 @@ export function setupWebSocketServer(server: http.Server) {
 
             const recipient = connectedUsers.get(msg.toId);
             if (recipient && recipient.ws.readyState === WebSocket.OPEN) {
-              recipient.ws.send(
-                JSON.stringify({ type: "message", message: chatMsg })
-              );
+              recipient.ws.send(JSON.stringify({ type: "message", message: chatMsg }));
             }
-
-            ws.send(
-              JSON.stringify({ type: "message_sent", message: chatMsg })
-            );
+            ws.send(JSON.stringify({ type: "message_sent", message: chatMsg }));
             break;
           }
 
@@ -179,12 +191,7 @@ export function setupWebSocketServer(server: http.Server) {
               globalMessages.splice(0, globalMessages.length - MAX_GLOBAL_HISTORY);
             }
 
-            // Echo back to sender
-            ws.send(
-              JSON.stringify({ type: "global_message", message: globalMsg })
-            );
-
-            // Broadcast to all others
+            ws.send(JSON.stringify({ type: "global_message", message: globalMsg }));
             broadcastGlobalMessage(globalMsg, userId);
             break;
           }
@@ -194,9 +201,7 @@ export function setupWebSocketServer(server: http.Server) {
             const key = getConversationKey(userId, msg.fromId);
             const msgs = messageHistory.get(key);
             if (msgs) {
-              msgs.forEach((m) => {
-                if (m.toId === userId) m.read = true;
-              });
+              msgs.forEach((m) => { if (m.toId === userId) m.read = true; });
             }
             break;
           }
@@ -205,9 +210,7 @@ export function setupWebSocketServer(server: http.Server) {
             if (!userId) break;
             const recipient = connectedUsers.get(msg.toId);
             if (recipient && recipient.ws.readyState === WebSocket.OPEN) {
-              recipient.ws.send(
-                JSON.stringify({ type: "typing", fromId: userId })
-              );
+              recipient.ws.send(JSON.stringify({ type: "typing", fromId: userId }));
             }
             break;
           }
@@ -220,11 +223,7 @@ export function setupWebSocketServer(server: http.Server) {
               if (user.id === userId) return;
               if (user.ws.readyState === WebSocket.OPEN) {
                 user.ws.send(
-                  JSON.stringify({
-                    type: "global_typing",
-                    fromId: userId,
-                    fromName: sender.name,
-                  })
+                  JSON.stringify({ type: "global_typing", fromId: userId, fromName: sender.name })
                 );
               }
             });
@@ -240,6 +239,9 @@ export function setupWebSocketServer(server: http.Server) {
                 Math.max(40, user.signalStrength + (Math.random() * 10 - 5))
               );
               connectedUsers.set(userId, user);
+              if (registeredUsers.has(userId)) {
+                registeredUsers.get(userId)!.lastSeen = Date.now();
+              }
               broadcastUserList();
             }
             break;
@@ -254,16 +256,23 @@ export function setupWebSocketServer(server: http.Server) {
       if (userId) {
         const user = connectedUsers.get(userId);
         if (user) {
-          broadcastGlobalMessage({
-            id: `sys-${Date.now()}`,
+          const leaveMsg: GlobalMessage = {
+            id: `sys-${Date.now()}-leave`,
             fromId: "system",
             fromName: "System",
             fromAvatar: "🌐",
             text: `${user.name} left the chat`,
             timestamp: Date.now(),
-          });
+          };
+          globalMessages.push(leaveMsg);
+          broadcastGlobalMessage(leaveMsg);
         }
         connectedUsers.delete(userId);
+        if (registeredUsers.has(userId)) {
+          const reg = registeredUsers.get(userId)!;
+          reg.online = false;
+          reg.lastSeen = Date.now();
+        }
         broadcastUserList();
       }
     });
@@ -278,14 +287,63 @@ export function setupWebSocketServer(server: http.Server) {
     connectedUsers.forEach((user, id) => {
       if (user.ws.readyState !== WebSocket.OPEN) {
         connectedUsers.delete(id);
+        if (registeredUsers.has(id)) {
+          const reg = registeredUsers.get(id)!;
+          reg.online = false;
+        }
       } else if (now - user.lastSeen > 30000) {
         connectedUsers.delete(id);
         user.ws.close();
+        if (registeredUsers.has(id)) {
+          const reg = registeredUsers.get(id)!;
+          reg.online = false;
+        }
       }
     });
     broadcastUserList();
   }, 10000);
 }
+
+// Search users
+router.get("/users/search", (req, res) => {
+  const q = ((req.query.q as string) || "").toLowerCase().trim();
+  if (!q) {
+    const all = Array.from(registeredUsers.values()).map((u) => ({
+      ...u,
+      online: connectedUsers.has(u.id),
+    }));
+    return res.json({ users: all });
+  }
+
+  const results = Array.from(registeredUsers.values())
+    .filter(
+      (u) =>
+        u.name.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        u.id.toLowerCase().includes(q)
+    )
+    .map((u) => ({ ...u, online: connectedUsers.has(u.id) }))
+    .sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0));
+
+  res.json({ users: results });
+});
+
+router.post("/users/register", (req, res) => {
+  const { id, username, name, avatar } = req.body;
+  if (!id || !username || !name) {
+    return res.status(400).json({ error: "Missing fields" });
+  }
+  const existing = registeredUsers.get(id);
+  registeredUsers.set(id, {
+    id,
+    username,
+    name,
+    avatar: avatar || "👤",
+    lastSeen: existing?.lastSeen || Date.now(),
+    online: connectedUsers.has(id),
+  });
+  res.json({ ok: true });
+});
 
 router.get("/users", (_req, res) => {
   const users = Array.from(connectedUsers.values()).map((u) => ({
