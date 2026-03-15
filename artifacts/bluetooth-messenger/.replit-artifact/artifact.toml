@@ -1,0 +1,27 @@
+kind = "mobile"
+previewPath = "/"
+title = "Bluetooth Messenger"
+version = "1.0.0"
+id = "artifacts/bluetooth-messenger"
+router = "expo-domain"
+
+[[integratedSkills]]
+name = "expo"
+version = "1.0.0"
+
+[[services]]
+ensurePreviewReachable = "/status"
+localPort = 18619
+name = "expo"
+paths = ["/"]
+
+[services.development]
+run = "pnpm --filter @workspace/bluetooth-messenger run dev"
+
+[services.env]
+PORT = "18619"
+BASE_PATH = "/"
+
+[services.production]
+build = ["pnpm", "--filter", "@workspace/bluetooth-messenger", "run", "build"]
+run = ["pnpm", "--filter", "@workspace/bluetooth-messenger", "run", "serve"]
