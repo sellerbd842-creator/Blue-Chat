@@ -7,6 +7,7 @@ import React, {
   useCallback,
 } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useAuth } from "./AuthContext";
 
 export interface NearbyUser {
   id: string;
@@ -38,7 +39,6 @@ interface MessengerContextType {
   myId: string;
   myName: string;
   myAvatar: string;
-  setMyName: (name: string) => void;
   isConnected: boolean;
   isScanning: boolean;
   nearbyUsers: NearbyUser[];
@@ -54,27 +54,17 @@ interface MessengerContextType {
 
 const MessengerContext = createContext<MessengerContextType | null>(null);
 
-const AVATARS = [
-  "😎", "🦊", "🐼", "🦁", "🐯", "🦄", "🐸", "🦅", "🦋", "🐺",
-  "🦝", "🦉", "🐻", "🐮", "🦈", "🦊", "🐨", "🦩", "🦚", "🦜",
-];
-
-function randomAvatar() {
-  return AVATARS[Math.floor(Math.random() * AVATARS.length)];
-}
-
-function randomId() {
-  return Date.now().toString(36) + Math.random().toString(36).substr(2, 9);
-}
-
 const domain = process.env.EXPO_PUBLIC_DOMAIN || "";
 const protocol = domain.startsWith("localhost") ? "ws" : "wss";
 const WS_URL = `${protocol}://${domain}/api/ws`;
 
 export function MessengerProvider({ children }: { children: React.ReactNode }) {
-  const [myId] = useState(() => randomId());
-  const [myName, setMyNameState] = useState("Anonymous");
-  const [myAvatar] = useState(() => randomAvatar());
+  const { user } = useAuth();
+
+  const myId = user?.id ?? "guest";
+  const myName = user?.displayName ?? "Guest";
+  const myAvatar = user?.avatar ?? "👤";
+
   const [isConnected, setIsConnected] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [nearbyUsers, setNearbyUsers] = useState<NearbyUser[]>([]);
@@ -84,38 +74,24 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
   const [typingUsers, setTypingUsers] = useState<Set<string>>(new Set());
   const wsRef = useRef<WebSocket | null>(null);
   const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const nameRef = useRef(myName);
+  const userRef = useRef({ myId, myName, myAvatar });
 
   useEffect(() => {
-    nameRef.current = myName;
-  }, [myName]);
-
-  const loadConversations = useCallback(async () => {
-    try {
-      const stored = await AsyncStorage.getItem("conversations");
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        const map = new Map<string, Message[]>(Object.entries(parsed));
-        setConversations(map);
-      }
-    } catch (e) {
-      console.error("Failed to load conversations", e);
-    }
-  }, []);
+    userRef.current = { myId, myName, myAvatar };
+  }, [myId, myName, myAvatar]);
 
   const saveConversations = useCallback(async (convs: Map<string, Message[]>) => {
     try {
       const obj: Record<string, Message[]> = {};
-      convs.forEach((msgs, key) => {
-        obj[key] = msgs;
-      });
-      await AsyncStorage.setItem("conversations", JSON.stringify(obj));
+      convs.forEach((msgs, key) => { obj[key] = msgs; });
+      await AsyncStorage.setItem(`conversations:${myId}`, JSON.stringify(obj));
     } catch (e) {
       console.error("Failed to save conversations", e);
     }
-  }, []);
+  }, [myId]);
 
   const connect = useCallback(() => {
+    if (!user) return;
     if (wsRef.current?.readyState === WebSocket.OPEN) return;
 
     setIsScanning(true);
@@ -125,14 +101,8 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     ws.onopen = () => {
       setIsConnected(true);
       setIsScanning(false);
-      ws.send(
-        JSON.stringify({
-          type: "join",
-          userId: myId,
-          name: nameRef.current,
-          avatar: myAvatar,
-        })
-      );
+      const { myId: id, myName: name, myAvatar: avatar } = userRef.current;
+      ws.send(JSON.stringify({ type: "join", userId: id, name, avatar }));
 
       pingIntervalRef.current = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
@@ -144,6 +114,7 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     ws.onmessage = (event) => {
       try {
         const msg = JSON.parse(event.data);
+        const { myId: id } = userRef.current;
         switch (msg.type) {
           case "users_update":
             setNearbyUsers(msg.users);
@@ -151,8 +122,7 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
           case "message":
           case "message_sent": {
             const chatMsg: Message = msg.message;
-            const peerId =
-              chatMsg.fromId === myId ? chatMsg.toId : chatMsg.fromId;
+            const peerId = chatMsg.fromId === id ? chatMsg.toId : chatMsg.fromId;
             setConversations((prev) => {
               const next = new Map(prev);
               const existing = next.get(peerId) || [];
@@ -190,83 +160,68 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
       setIsConnected(false);
       setIsScanning(false);
       if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
-      // Auto-reconnect after 3s
-      setTimeout(() => connect(), 3000);
+      if (userRef.current.myId !== "guest") {
+        setTimeout(() => connect(), 3000);
+      }
     };
 
-    ws.onerror = () => {
-      setIsScanning(false);
-    };
-  }, [myId, myAvatar, saveConversations]);
+    ws.onerror = () => { setIsScanning(false); };
+  }, [user, saveConversations]);
 
+  // Load conversations + connect when user changes
   useEffect(() => {
-    loadConversations();
+    if (!user) {
+      wsRef.current?.close();
+      setConversations(new Map());
+      setNearbyUsers([]);
+      return;
+    }
+    // Load stored conversations for this user
+    AsyncStorage.getItem(`conversations:${user.id}`).then((stored) => {
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        setConversations(new Map(Object.entries(parsed)));
+      } else {
+        setConversations(new Map());
+      }
+    });
     connect();
     return () => {
       wsRef.current?.close();
       if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
     };
-  }, []);
+  }, [user?.id]);
 
-  const setMyName = useCallback((name: string) => {
-    setMyNameState(name);
-    nameRef.current = name;
-    AsyncStorage.setItem("myName", name);
+  const sendMessage = useCallback((toId: string, text: string) => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: "message", toId, text }));
   }, []);
-
-  useEffect(() => {
-    AsyncStorage.getItem("myName").then((stored) => {
-      if (stored) setMyNameState(stored);
-    });
-  }, []);
-
-  const sendMessage = useCallback(
-    (toId: string, text: string) => {
-      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-      wsRef.current.send(JSON.stringify({ type: "message", toId, text }));
-    },
-    []
-  );
 
   const sendTyping = useCallback((toId: string) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     wsRef.current.send(JSON.stringify({ type: "typing", toId }));
   }, []);
 
-  const markRead = useCallback(
-    (fromId: string) => {
-      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-      wsRef.current.send(JSON.stringify({ type: "read", fromId }));
-      setConversations((prev) => {
-        const next = new Map(prev);
-        const msgs = next.get(fromId) || [];
-        next.set(
-          fromId,
-          msgs.map((m) =>
-            m.fromId === fromId ? { ...m, read: true } : m
-          )
-        );
-        saveConversations(next);
-        return next;
-      });
-    },
-    [saveConversations]
-  );
+  const markRead = useCallback((fromId: string) => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: "read", fromId }));
+    setConversations((prev) => {
+      const next = new Map(prev);
+      const msgs = next.get(fromId) || [];
+      next.set(fromId, msgs.map((m) => m.fromId === fromId ? { ...m, read: true } : m));
+      saveConversations(next);
+      return next;
+    });
+  }, [saveConversations]);
 
-  const getUnreadCount = useCallback(
-    (userId: string) => {
-      const msgs = conversations.get(userId) || [];
-      return msgs.filter((m) => m.fromId === userId && !m.read).length;
-    },
-    [conversations]
-  );
+  const getUnreadCount = useCallback((userId: string) => {
+    const msgs = conversations.get(userId) || [];
+    return msgs.filter((m) => m.fromId === userId && !m.read).length;
+  }, [conversations]);
 
-  const getConversation = useCallback(
-    (userId: string) => {
-      return conversations.get(userId) || [];
-    },
-    [conversations]
-  );
+  const getConversation = useCallback((userId: string) => {
+    return conversations.get(userId) || [];
+  }, [conversations]);
 
   return (
     <MessengerContext.Provider
@@ -274,7 +229,6 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
         myId,
         myName,
         myAvatar,
-        setMyName,
         isConnected,
         isScanning,
         nearbyUsers,

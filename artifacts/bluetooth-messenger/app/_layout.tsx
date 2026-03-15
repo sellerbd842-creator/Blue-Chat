@@ -14,6 +14,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { AuthProvider } from "@/context/AuthContext";
 import { MessengerProvider } from "@/context/MessengerContext";
 import Colors from "@/constants/colors";
 
@@ -30,6 +31,8 @@ function RootLayoutNav() {
         animation: "slide_from_right",
       }}
     >
+      <Stack.Screen name="index" />
+      <Stack.Screen name="(auth)" />
       <Stack.Screen name="(tabs)" />
       <Stack.Screen name="chat/[userId]" />
     </Stack>
@@ -58,9 +61,11 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <GestureHandlerRootView style={{ flex: 1 }}>
             <KeyboardProvider>
-              <MessengerProvider>
-                <RootLayoutNav />
-              </MessengerProvider>
+              <AuthProvider>
+                <MessengerProvider>
+                  <RootLayoutNav />
+                </MessengerProvider>
+              </AuthProvider>
             </KeyboardProvider>
           </GestureHandlerRootView>
         </QueryClientProvider>
