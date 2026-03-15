@@ -5,7 +5,7 @@ import { Icon, Label, NativeTabs } from "expo-router/unstable-native-tabs";
 import { SymbolView } from "expo-symbols";
 import { Ionicons } from "@expo/vector-icons";
 import React from "react";
-import { Platform, StyleSheet, View, useColorScheme } from "react-native";
+import { Platform, StyleSheet, View } from "react-native";
 import Colors from "@/constants/colors";
 
 function NativeTabLayout() {
@@ -14,6 +14,10 @@ function NativeTabLayout() {
       <NativeTabs.Trigger name="index">
         <Icon sf={{ default: "antenna.radiowaves.left.and.right", selected: "antenna.radiowaves.left.and.right" }} />
         <Label>Nearby</Label>
+      </NativeTabs.Trigger>
+      <NativeTabs.Trigger name="global">
+        <Icon sf={{ default: "globe", selected: "globe.americas.fill" }} />
+        <Label>Global</Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="messages">
         <Icon sf={{ default: "message", selected: "message.fill" }} />
@@ -28,8 +32,6 @@ function NativeTabLayout() {
 }
 
 function ClassicTabLayout() {
-  const colorScheme = useColorScheme();
-  const isDark = true;
   const isIOS = Platform.OS === "ios";
   const isWeb = Platform.OS === "web";
 
@@ -70,6 +72,18 @@ function ClassicTabLayout() {
               <SymbolView name="antenna.radiowaves.left.and.right" tintColor={color} size={22} />
             ) : (
               <Ionicons name="radio-outline" size={22} color={color} />
+            ),
+        }}
+      />
+      <Tabs.Screen
+        name="global"
+        options={{
+          title: "Global",
+          tabBarIcon: ({ color }) =>
+            isIOS ? (
+              <SymbolView name="globe.americas.fill" tintColor={color} size={22} />
+            ) : (
+              <Ionicons name="globe-outline" size={22} color={color} />
             ),
         }}
       />

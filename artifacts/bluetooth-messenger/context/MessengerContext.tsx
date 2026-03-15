@@ -27,6 +27,15 @@ export interface Message {
   pending?: boolean;
 }
 
+export interface GlobalMessage {
+  id: string;
+  fromId: string;
+  fromName: string;
+  fromAvatar: string;
+  text: string;
+  timestamp: number;
+}
+
 export interface Conversation {
   userId: string;
   user: NearbyUser;
@@ -44,8 +53,12 @@ interface MessengerContextType {
   nearbyUsers: NearbyUser[];
   conversations: Map<string, Message[]>;
   typingUsers: Set<string>;
+  globalMessages: GlobalMessage[];
+  globalTypingUsers: Map<string, string>; // id -> name
   sendMessage: (toId: string, text: string) => void;
   sendTyping: (toId: string) => void;
+  sendGlobalMessage: (text: string) => void;
+  sendGlobalTyping: () => void;
   markRead: (fromId: string) => void;
   getUnreadCount: (userId: string) => number;
   getConversation: (userId: string) => Message[];
@@ -68,10 +81,11 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
   const [isConnected, setIsConnected] = useState(false);
   const [isScanning, setIsScanning] = useState(false);
   const [nearbyUsers, setNearbyUsers] = useState<NearbyUser[]>([]);
-  const [conversations, setConversations] = useState<Map<string, Message[]>>(
-    new Map()
-  );
+  const [conversations, setConversations] = useState<Map<string, Message[]>>(new Map());
   const [typingUsers, setTypingUsers] = useState<Set<string>>(new Set());
+  const [globalMessages, setGlobalMessages] = useState<GlobalMessage[]>([]);
+  const [globalTypingUsers, setGlobalTypingUsers] = useState<Map<string, string>>(new Map());
+
   const wsRef = useRef<WebSocket | null>(null);
   const pingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const userRef = useRef({ myId, myName, myAvatar });
@@ -119,6 +133,7 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
           case "users_update":
             setNearbyUsers(msg.users);
             break;
+
           case "message":
           case "message_sent": {
             const chatMsg: Message = msg.message;
@@ -135,6 +150,21 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
             });
             break;
           }
+
+          case "global_history": {
+            setGlobalMessages(msg.messages || []);
+            break;
+          }
+
+          case "global_message": {
+            const gMsg: GlobalMessage = msg.message;
+            setGlobalMessages((prev) => {
+              if (prev.some((m) => m.id === gMsg.id)) return prev;
+              return [...prev, gMsg];
+            });
+            break;
+          }
+
           case "typing": {
             setTypingUsers((prev) => {
               const next = new Set(prev);
@@ -144,6 +174,22 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
             setTimeout(() => {
               setTypingUsers((prev) => {
                 const next = new Set(prev);
+                next.delete(msg.fromId);
+                return next;
+              });
+            }, 3000);
+            break;
+          }
+
+          case "global_typing": {
+            setGlobalTypingUsers((prev) => {
+              const next = new Map(prev);
+              next.set(msg.fromId, msg.fromName);
+              return next;
+            });
+            setTimeout(() => {
+              setGlobalTypingUsers((prev) => {
+                const next = new Map(prev);
                 next.delete(msg.fromId);
                 return next;
               });
@@ -168,15 +214,14 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     ws.onerror = () => { setIsScanning(false); };
   }, [user, saveConversations]);
 
-  // Load conversations + connect when user changes
   useEffect(() => {
     if (!user) {
       wsRef.current?.close();
       setConversations(new Map());
       setNearbyUsers([]);
+      setGlobalMessages([]);
       return;
     }
-    // Load stored conversations for this user
     AsyncStorage.getItem(`conversations:${user.id}`).then((stored) => {
       if (stored) {
         const parsed = JSON.parse(stored);
@@ -200,6 +245,16 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
   const sendTyping = useCallback((toId: string) => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     wsRef.current.send(JSON.stringify({ type: "typing", toId }));
+  }, []);
+
+  const sendGlobalMessage = useCallback((text: string) => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: "global_message", text }));
+  }, []);
+
+  const sendGlobalTyping = useCallback(() => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: "global_typing" }));
   }, []);
 
   const markRead = useCallback((fromId: string) => {
@@ -234,8 +289,12 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
         nearbyUsers,
         conversations,
         typingUsers,
+        globalMessages,
+        globalTypingUsers,
         sendMessage,
         sendTyping,
+        sendGlobalMessage,
+        sendGlobalTyping,
         markRead,
         getUnreadCount,
         getConversation,
